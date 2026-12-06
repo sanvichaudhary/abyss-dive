@@ -1,0 +1,2220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Abyss Dive</title>
+<style>
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+html, body {
+  width: 100%;
+  background: #010206;
+  color: #e6f7ff;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  overflow-x: hidden;
+}
+#scene {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+#ui {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 10;
+}
+</style>
+</head>
+<body>
+<canvas id="scene"></canvas>
+<div id="ui"></div>
+<script>
+(() => {
+  'use strict';
+
+  // Fish business: swimming, panicking, and looking adorable
+  // One more responsible operation disguised as ocean nonsense
+  // Fish business: swimming, panicking, and looking adorable
+  const MAX_DEPTH = 11000;
+  const TORCH_START_DEPTH = 3000;
+  const STORAGE_SPECIES_KEY = 'abyss_dive_species_v1';
+  const STORAGE_MUTED_KEY = 'abyss_dive_muted_v1';
+
+  const MathUtil = {
+    clamp(v, min, max) {
+      return v < min ? min : v > max ? max : v;
+    },
+    // One more responsible operation disguised as ocean nonsense
+    lerp(a, b, t) {
+      return a + (b - a) * t;
+    },
+    // Spooky underwater anatomy, but make it fashionable
+    // Spooky underwater anatomy, but make it fashionable
+    damp(current, target, lambda, dt) {
+      return this.lerp(current, target, 1 - Math.exp(-lambda * dt));
+    },
+    // Ocean dashboard: no paper cuts, only water cuts
+    smoothstep(t) {
+      const c = this.clamp(t, 0, 1);
+      return c * c * (3 - 2 * c);
+    },
+    // Rocks are just ocean furniture with commitment issues
+    createRng(seed) {
+      let a = seed >>> 0;
+      return function () {
+        a |= 0;
+        a = (a + 0x6D2B79F5) | 0;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    },
+    // One more responsible operation disguised as ocean nonsense
+    noise1D(x, seed = 1337) {
+      const i = Math.floor(x);
+      const f = x - i;
+      const hash = (n) => {
+        let h = Math.imul(n ^ seed, 0x27d4eb2d);
+        h = Math.imul(h ^ (h >>> 15), 0x85ebca6b);
+        return ((h ^ (h >>> 13)) >>> 0) / 4294967296;
+      };
+      return this.lerp(hash(i), hash(i + 1), this.smoothstep(f));
+    },
+    // One more responsible operation disguised as ocean nonsense
+    lerpColor(c1, c2, t) {
+      const r = Math.round(this.lerp(c1[0], c2[0], t));
+      const g = Math.round(this.lerp(c1[1], c2[1], t));
+      const b = Math.round(this.lerp(c1[2], c2[2], t));
+      return `rgb(${r},${g},${b})`;
+    }
+  };
+
+  function safeStorageGet(key, fallback) {
+    try {
+      const val = window.localStorage.getItem(key);
+      return val === null ? fallback : val;
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  function safeStorageSet(key, value) {
+    try {
+      window.localStorage.setItem(key, value);
+    } catch (_) {
+    
+    }
+  }
+
+  function loadFoundSpecies() {
+    const raw = safeStorageGet(STORAGE_SPECIES_KEY, '[]');
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? new Set(parsed) : new Set();
+    } catch (_) {
+      return new Set();
+    }
+  }
+
+  const reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+  const state = {
+    depth: 0,
+    scrollTarget: 0,
+    scrollCurrent: 0,
+    mouse: {
+      x: window.innerWidth * 0.5,
+      y: window.innerHeight * 0.45,
+      targetX: window.innerWidth * 0.5,
+      targetY: window.innerHeight * 0.45,
+      prevX: window.innerWidth * 0.5,
+      prevY: window.innerHeight * 0.45,
+      speed: 0,
+      idleTime: 1,
+      active: false
+    },
+    time: 0,
+    speciesFound: loadFoundSpecies(),
+    muted: safeStorageGet(STORAGE_MUTED_KEY, 'false') === 'true',
+    started: false,
+    reducedMotion: reducedMotionQuery.matches,
+    width: window.innerWidth,
+    height: window.innerHeight,
+    dpr: 1,
+    chestOpened: false,
+    chestOpenAnim: 0,
+    activeCardId: null
+  };
+
+  if (reducedMotionQuery.addEventListener) {
+    reducedMotionQuery.addEventListener('change', (e) => {
+      state.reducedMotion = e.matches;
+    });
+  }
+
+  // Fish business: swimming, panicking, and looking adorable
+  // Tells the fish to turn the speakers down
+  // Fish business: swimming, panicking, and looking adorable
+  class SoundManager {
+    constructor() {
+      this.defaultVolumes = {
+        ambient: 0.4,
+        drone: 0.3,
+        effects: 0.5
+      };
+      this.unlocked = false;
+      this.lastBubbleTime = 0;
+      this.bubbleIndex = 0;
+
+      this.ambient = this.createTrack('sounds/ocean-ambient.mp3', true, this.defaultVolumes.ambient);
+      this.drone = this.createTrack('sounds/deep-drone.mp3', true, 0);
+      this.discover = this.createTrack('sounds/discover.mp3', false, this.defaultVolumes.effects);
+      this.chestOpen = this.createTrack('sounds/chest-open.mp3', false, this.defaultVolumes.effects);
+
+      // Fish business: swimming, panicking, and looking adorable
+      this.bubblePool = [
+        this.createTrack('sounds/bubble.mp3', false, this.defaultVolumes.effects),
+        this.createTrack('sounds/bubble.mp3', false, this.defaultVolumes.effects),
+        this.createTrack('sounds/bubble.mp3', false, this.defaultVolumes.effects)
+      ];
+    }
+
+    createTrack(src, loop, volume) {
+      const entry = { audio: null, ready: false, failed: false };
+      try {
+        const audio = new Audio();
+        audio.src = src;
+        audio.loop = loop;
+        audio.preload = 'auto';
+        audio.volume = volume;
+        audio.muted = state.muted;
+        audio.addEventListener('canplaythrough', () => {
+          entry.ready = true;
+        }, { once: true });
+        // Spooky underwater anatomy, but make it fashionable
+        audio.addEventListener('error', () => {
+          entry.failed = true;
+        });
+        audio.load();
+        entry.audio = audio;
+      } catch (_) {
+        entry.failed = true;
+      }
+      return entry;
+    }
+
+    // Fish business: swimming, panicking, and looking adorable
+    startLoops() {
+      this.unlocked = true;
+      this.applyMute();
+      this.safePlay(this.ambient);
+      this.safePlay(this.drone);
+    }
+
+    safePlay(entry) {
+      if (!this.unlocked || !entry || entry.failed || !entry.audio) return;
+      try {
+        const p = entry.audio.play();
+        if (p && typeof p.catch === 'function') {
+          p.catch(() => {});
+        }
+      } catch (_) {
+        // Fish business: swimming, panicking, and looking adorable
+      }
+    }
+
+    applyMute() {
+      const tracks = [this.ambient, this.drone, this.discover, this.chestOpen, ...this.bubblePool];
+      for (let i = 0; i < tracks.length; i++) {
+        if (tracks[i].audio) {
+          tracks[i].audio.muted = state.muted;
+        }
+      }
+    }
+
+    setMuted(muted) {
+      state.muted = muted;
+      safeStorageSet(STORAGE_MUTED_KEY, String(muted));
+      this.applyMute();
+    }
+    // One more responsible operation disguised as ocean nonsense
+    update(depth) {
+      if (!this.unlocked) return;
+      const ambientFade = 1 - MathUtil.smoothstep((depth - 1000) / 7000);
+      const droneFade = MathUtil.smoothstep((depth - TORCH_START_DEPTH) / 3500);
+
+      if (this.ambient.audio && !this.ambient.failed) {
+        this.ambient.audio.volume = this.defaultVolumes.ambient * (0.12 + 0.88 * ambientFade);
+      }
+      if (this.drone.audio && !this.drone.failed) {
+        this.drone.audio.volume = this.defaultVolumes.drone * droneFade;
+      }
+    }
+
+    playBubble() {
+      if (!this.unlocked || state.muted) return;
+      const now = performance.now();
+      if (now - this.lastBubbleTime < 150) return;
+      this.lastBubbleTime = now;
+
+      const entry = this.bubblePool[this.bubbleIndex];
+      this.bubbleIndex = (this.bubbleIndex + 1) % this.bubblePool.length;
+      if (!entry.audio || entry.failed) return;
+      try {
+        entry.audio.currentTime = 0;
+        entry.audio.playbackRate = 0.8 + Math.random() * 0.4;
+        entry.audio.volume = this.defaultVolumes.effects;
+        this.safePlay(entry);
+      } catch (_) {}
+    }
+
+    playDiscover() {
+      if (!this.unlocked || state.muted || !this.discover.audio || this.discover.failed) return;
+      try {
+        this.discover.audio.currentTime = 0;
+        this.discover.audio.volume = this.defaultVolumes.effects;
+        this.safePlay(this.discover);
+      } catch (_) {}
+    }
+
+    playChestOpen() {
+      if (!this.unlocked || state.muted || !this.chestOpen.audio || this.chestOpen.failed) return;
+      try {
+        this.chestOpen.audio.currentTime = 0;
+        this.chestOpen.audio.volume = this.defaultVolumes.effects;
+        this.safePlay(this.chestOpen);
+      } catch (_) {}
+    }
+  }
+  // Fish business: swimming, panicking, and looking adorable
+  // Spooky underwater anatomy, but make it fashionable
+  // Fish business: swimming, panicking, and looking adorable
+  class Layers {
+    constructor() {
+      this.pxPerMetre = 0.45;
+      this.parallax = { x: 0, y: 0 };
+
+      // Spooky underwater anatomy, but make it fashionable
+      this.depthStops = [
+        { d: 0, top: [26, 208, 214], bot: [10, 102, 138] },
+        { d: 1400, top: [11, 78, 122], bot: [6, 36, 76] },
+        { d: 3200, top: [6, 26, 62], bot: [3, 12, 34] },
+        { d: 6500, top: [3, 10, 26], bot: [1, 4, 12] },
+        { d: 11000, top: [1, 3, 9], bot: [0, 1, 4] }
+      ];
+      this.seaweed = this.generateSeaweed();
+      this.marineSnow = this.generateMarineSnow(115);
+      this.rays = this.generateRays(9);
+      this.fgFeatures = this.generateForegroundFeatures();
+    }
+
+    generateSeaweed() {
+      const rng = MathUtil.createRng(4021);
+      const strands = [];
+      for (let i = 0; i < 48; i++) {
+        const side = i % 2 === 0 ? rng() * 0.24 : 1 - rng() * 0.24;
+        strands.push({
+          xRatio: side,
+          depth: 180 + rng() * 8800,
+          height: 90 + rng() * 150,
+          width: 7 + rng() * 10,
+          phase: rng() * Math.PI * 2,
+          freq: 1.1 + rng() * 1.2,
+          segments: 7 + Math.floor(rng() * 5),
+          hueType: rng()
+        });
+      }
+      return strands;
+    }
+
+    generateMarineSnow(count) {
+      const rng = MathUtil.createRng(9187);
+      const items = [];
+      for (let i = 0; i < count; i++) {
+        items.push({
+          xRatio: rng(),
+          yRatio: rng(),
+          size: 0.9 + rng() * 2.4,
+          speedY: 7 + rng() * 16,
+          driftFreq: 0.4 + rng() * 1.1,
+          phase: rng() * Math.PI * 2,
+          alpha: 0.18 + rng() * 0.55,
+          glow: rng() > 0.72
+        });
+      }
+      return items;
+    }
+
+    generateRays(count) {
+      const rng = MathUtil.createRng(771);
+      const rays = [];
+      for (let i = 0; i < count; i++) {
+        rays.push({
+          xRatio: 0.08 + (i / (count - 1)) * 0.84 + (rng() - 0.5) * 0.06,
+          spread: 0.05 + rng() * 0.08,
+          tilt: -0.14 + rng() * 0.28,
+          lengthRatio: 0.7 + rng() * 0.45,
+          alpha: 0.05 + rng() * 0.08,
+          phase: rng() * Math.PI * 2
+        });
+      }
+      return rays;
+    }
+
+    generateForegroundFeatures() {
+      const rng = MathUtil.createRng(5523);
+      const features = [];
+      for (let i = 0; i < 18; i++) {
+        features.push({
+          side: i % 2 === 0 ? -1 : 1,
+          depth: 450 + i * 580 + rng() * 220,
+          reach: 0.14 + rng() * 0.18,
+          height: 120 + rng() * 180,
+          seed: Math.floor(rng() * 10000)
+        });
+      }
+      return features;
+    }
+
+    update(dt) {
+      this.pxPerMetre = (state.height * 5.2) / MAX_DEPTH;
+      // Convincing the ocean that the cursor is running for mayor
+      const nx = (state.mouse.x / Math.max(1, state.width) - 0.5) * 2;
+      const ny = (state.mouse.y / Math.max(1, state.height) - 0.5) * 2;
+      const factor = state.reducedMotion ? 0.2 : 1;
+      this.parallax.x = MathUtil.damp(this.parallax.x, nx * factor, 4.5, dt);
+      this.parallax.y = MathUtil.damp(this.parallax.y, ny * factor, 4.5, dt);
+    }
+
+    drawBackground(ctx, w, h, depth) {
+      let s0 = this.depthStops[0];
+      let s1 = this.depthStops[this.depthStops.length - 1];
+      for (let i = 0; i < this.depthStops.length - 1; i++) {
+        if (depth >= this.depthStops[i].d && depth <= this.depthStops[i + 1].d) {
+          s0 = this.depthStops[i];
+          s1 = this.depthStops[i + 1];
+          break;
+        }
+      }
+      const span = Math.max(1, s1.d - s0.d);
+      const t = MathUtil.clamp((depth - s0.d) / span, 0, 1);
+
+      const grad = ctx.createLinearGradient(0, 0, 0, h);
+      grad.addColorStop(0, MathUtil.lerpColor(s0.top, s1.top, t));
+      grad.addColorStop(1, MathUtil.lerpColor(s0.bot, s1.bot, t));
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+      // One more responsible operation disguised as ocean nonsense
+      if (depth < 500) {
+        const surfAlpha = (1 - depth / 500) * 0.22;
+        const topGlow = ctx.createLinearGradient(0, 0, 0, h * 0.25);
+        topGlow.addColorStop(0, `rgba(170, 252, 255, ${surfAlpha})`);
+        topGlow.addColorStop(1, 'rgba(170, 252, 255, 0)');
+        ctx.fillStyle = topGlow;
+        ctx.fillRect(0, 0, w, h * 0.25);
+      }
+    }
+
+    drawLightRays(ctx, w, h, depth) {
+      const fade = 1 - MathUtil.smoothstep(depth / 2300);
+      if (fade <= 0.005) return;
+
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      for (let i = 0; i < this.rays.length; i++) {
+        const r = this.rays[i];
+        const sway = state.reducedMotion ? 0 : Math.sin(state.time * 0.45 + r.phase) * 0.03;
+        const topX = r.xRatio * w - this.parallax.x * 16;
+        const topY = -20 - depth * 0.04;
+        const rayLen = h * r.lengthRatio;
+        const botCenter = topX + (r.tilt + sway) * rayLen;
+        const halfW = w * r.spread;
+
+        const g = ctx.createLinearGradient(topX, 0, botCenter, rayLen);
+        const alpha = r.alpha * fade;
+        g.addColorStop(0, `rgba(145, 250, 255, ${alpha})`);
+        g.addColorStop(0.65, `rgba(64, 210, 235, ${alpha * 0.35})`);
+        g.addColorStop(1, 'rgba(20, 120, 160, 0)');
+
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        // Fancy wiggle so nothing moves like an angry spreadsheet
+        ctx.moveTo(topX, topY);
+        ctx.lineTo(botCenter + halfW, rayLen);
+        ctx.lineTo(botCenter - halfW, rayLen);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // Rocks are just ocean furniture with commitment issues
+    drawWallLayer(ctx, w, h, scrollY, mouseShiftX, mouseShiftY, cfg) {
+      const step = 36;
+      const depthDarkness = MathUtil.clamp(state.depth / MAX_DEPTH, 0, 1);
+
+      const drawSide = (isRight) => {
+        ctx.beginPath();
+        const edgeX = isRight ? w + 60 : -60;
+        ctx.moveTo(edgeX, -step);
+        for (let sy = -step; sy <= h + step; sy += step) {
+          const worldY = sy + scrollY + mouseShiftY;
+          const n1 = MathUtil.noise1D(worldY * cfg.freq1, cfg.seed + (isRight ? 99 : 0));
+          const n2 = MathUtil.noise1D(worldY * cfg.freq2, cfg.seed + (isRight ? 401 : 211));
+          const protrusion = cfg.baseWidth * w + (n1 * 0.68 + n2 * 0.32) * cfg.amp * w;
+          const x = isRight ? w - protrusion + mouseShiftX : protrusion + mouseShiftX;
+          ctx.lineTo(x, sy);
+        }
+        ctx.lineTo(edgeX, h + step);
+        ctx.closePath();
+
+        // Rocks are just ocean furniture with commitment issues
+        const r = Math.round(MathUtil.lerp(cfg.color[0], cfg.deepColor[0], depthDarkness));
+        const g = Math.round(MathUtil.lerp(cfg.color[1], cfg.deepColor[1], depthDarkness));
+        const b = Math.round(MathUtil.lerp(cfg.color[2], cfg.deepColor[2], depthDarkness));
+        ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${cfg.alpha})`;
+        ctx.fill();
+      };
+
+      drawSide(false);
+      drawSide(true);
+    }
+
+    // Rocks are just ocean furniture with commitment issues
+    drawFarRocks(ctx, w, h) {
+      const scrollY = state.depth * this.pxPerMetre * 0.22;
+      const mx = -this.parallax.x * 10;
+      const my = -this.parallax.y * 8;
+      this.drawWallLayer(ctx, w, h, scrollY, mx, my, {
+        seed: 101,
+        freq1: 0.0022,
+        freq2: 0.006,
+        baseWidth: 0.06,
+        amp: 0.14,
+        color: [10, 74, 108],
+        deepColor: [4, 11, 24],
+        alpha: 0.55
+      });
+
+      // Convincing the ocean that the cursor is running for mayor
+      const bandSpacing = 650;
+      const startBand = Math.floor((scrollY - 200) / bandSpacing);
+      const endBand = Math.ceil((scrollY + h + 200) / bandSpacing);
+      const dFactor = MathUtil.clamp(state.depth / 8000, 0, 1);
+      ctx.fillStyle = `rgba(${Math.round(MathUtil.lerp(9, 3, dFactor))}, ${Math.round(MathUtil.lerp(56, 8, dFactor))}, ${Math.round(MathUtil.lerp(88, 18, dFactor))}, 0.35)`;
+      for (let b = startBand; b <= endBand; b++) {
+        const yBase = b * bandSpacing - scrollY + my + 320;
+        const n = MathUtil.noise1D(b * 3.1, 882);
+        const cx = (0.25 + n * 0.5) * w + mx;
+        ctx.beginPath();
+        ctx.moveTo(cx - w * 0.28, yBase + 220);
+        ctx.quadraticCurveTo(cx, yBase - 90 - n * 90, cx + w * 0.28, yBase + 220);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+
+    // Rocks are just ocean furniture with commitment issues
+    drawMidRocks(ctx, w, h) {
+      const scrollY = state.depth * this.pxPerMetre * 0.48;
+      const mx = -this.parallax.x * 22;
+      const my = -this.parallax.y * 16;
+      this.drawWallLayer(ctx, w, h, scrollY, mx, my, {
+        seed: 313,
+        freq1: 0.0034,
+        freq2: 0.0095,
+        baseWidth: 0.03,
+        amp: 0.12,
+        color: [7, 46, 74],
+        deepColor: [3, 7, 17],
+        alpha: 0.72
+      });
+    }
+
+    // Spooky underwater anatomy, but make it fashionable
+    drawSeaweed(ctx, w, h) {
+      const scrollSpeed = 0.78;
+      const mx = -this.parallax.x * 34;
+      const my = -this.parallax.y * 22;
+
+      for (let i = 0; i < this.seaweed.length; i++) {
+        const s = this.seaweed[i];
+        const screenY = (s.depth - state.depth) * this.pxPerMetre * scrollSpeed + h * 0.5 + my;
+        if (screenY < -180 || screenY > h + 200) continue;
+
+        const baseX = s.xRatio * w + mx;
+        const deepMix = MathUtil.clamp(s.depth / 8000, 0, 1);
+        const segH = s.height / s.segments;
+        const swayAmp = state.reducedMotion ? 3 : 16;
+
+        ctx.beginPath();
+        const leftPts = [];
+        const rightPts = [];
+        for (let k = 0; k <= s.segments; k++) {
+          const frac = k / s.segments;
+          const sway = Math.sin(state.time * s.freq + s.phase + k * 0.65) * swayAmp * frac;
+          const px = baseX + sway;
+          const py = screenY - k * segH;
+          const halfW = s.width * (1 - frac * 0.85);
+          leftPts.push([px - halfW, py]);
+          rightPts.push([px + halfW, py]);
+        }
+
+        ctx.moveTo(leftPts[0][0], leftPts[0][1]);
+        for (let k = 1; k < leftPts.length; k++) {
+          ctx.lineTo(leftPts[k][0], leftPts[k][1]);
+        }
+        for (let k = rightPts.length - 1; k >= 0; k--) {
+          ctx.lineTo(rightPts[k][0], rightPts[k][1]);
+        }
+        ctx.closePath();
+
+        if (deepMix < 0.45) {
+          ctx.fillStyle = s.hueType > 0.3 ? 'rgba(18, 122, 118, 0.75)' : 'rgba(28, 148, 126, 0.68)';
+        } else {
+          ctx.fillStyle = s.hueType > 0.7 ? 'rgba(255, 110, 115, 0.42)' : 'rgba(16, 78, 96, 0.68)';
+        }
+        ctx.fill();
+
+        // One more responsible operation disguised as ocean nonsense
+        if (s.depth > 2500) {
+          const tip = leftPts[leftPts.length - 1];
+          ctx.fillStyle = s.hueType > 0.7 ? 'rgba(255, 160, 110, 0.75)' : 'rgba(85, 240, 255, 0.75)';
+          ctx.beginPath();
+          ctx.arc(tip[0], tip[1], 2.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+
+    // Spooky underwater anatomy, but make it fashionable
+    drawMarineSnow(ctx, w, h, dt) {
+      const scrollY = state.depth * this.pxPerMetre * 0.65;
+      const mx = -this.parallax.x * 28;
+      const my = -this.parallax.y * 24;
+      const motionScale = state.reducedMotion ? 0.15 : 1;
+
+      for (let i = 0; i < this.marineSnow.length; i++) {
+        const p = this.marineSnow[i];
+        if (!state.reducedMotion) {
+          p.yRatio = (p.yRatio + (p.speedY * dt) / Math.max(400, h)) % 1;
+        }
+        // Fish business: swimming, panicking, and looking adorable
+        const rawY = p.yRatio * h - (scrollY % h) + my;
+        const y = ((rawY % h) + h) % h;
+        const wobbleX = Math.sin(state.time * p.driftFreq + p.phase) * 18 * motionScale;
+        const x = (((p.xRatio * w + wobbleX + mx) % w) + w) % w;
+
+        if (p.glow && state.depth > 2600) {
+          ctx.fillStyle = `rgba(110, 245, 255, ${p.alpha * 0.9})`;
+        } else {
+          ctx.fillStyle = `rgba(215, 244, 255, ${p.alpha * 0.7})`;
+        }
+        ctx.beginPath();
+        ctx.arc(x, y, p.size, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Rocks are just ocean furniture with commitment issues
+    drawNearRocks(ctx, w, h) {
+      const scrollY = state.depth * this.pxPerMetre * 1.0;
+      const mx = -this.parallax.x * 48;
+      const my = -this.parallax.y * 30;
+      this.drawWallLayer(ctx, w, h, scrollY, mx, my, {
+        seed: 709,
+        freq1: 0.0046,
+        freq2: 0.013,
+        baseWidth: -0.01,
+        amp: 0.11,
+        color: [4, 24, 46],
+        deepColor: [2, 4, 10],
+        alpha: 0.9
+      });
+    }
+
+    // Rocks are just ocean furniture with commitment issues
+    drawForeground(ctx, w, h) {
+      const scrollSpeed = 1.35;
+      const mx = -this.parallax.x * 70;
+      const my = -this.parallax.y * 42;
+
+      ctx.fillStyle = 'rgba(1, 5, 14, 0.94)';
+      for (let i = 0; i < this.fgFeatures.length; i++) {
+        const f = this.fgFeatures[i];
+        const cy = (f.depth - state.depth) * this.pxPerMetre * scrollSpeed + h * 0.5 + my;
+        if (cy < -f.height || cy > h + f.height) continue;
+
+        const reachPx = w * f.reach;
+        ctx.beginPath();
+        if (f.side < 0) {
+          ctx.moveTo(-40, cy - f.height * 0.6);
+          ctx.quadraticCurveTo(reachPx + mx, cy - f.height * 0.15, reachPx * 0.85 + mx, cy + 12);
+          ctx.quadraticCurveTo(reachPx * 0.4 + mx, cy + f.height * 0.45, -40, cy + f.height * 0.65);
+        } else {
+          ctx.moveTo(w + 40, cy - f.height * 0.6);
+          ctx.quadraticCurveTo(w - reachPx + mx, cy - f.height * 0.15, w - reachPx * 0.85 + mx, cy + 12);
+          ctx.quadraticCurveTo(w - reachPx * 0.4 + mx, cy + f.height * 0.45, w + 40, cy + f.height * 0.65);
+        }
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+  }
+
+  // Fish business: swimming, panicking, and looking adorable
+  // Fish business: swimming, panicking, and looking adorable
+  // Fish business: swimming, panicking, and looking adorable
+  class Boids {
+    constructor(count = 70) {
+      const rng = MathUtil.createRng(2026);
+      this.fish = [];
+      for (let i = 0; i < count; i++) {
+        const angle = rng() * Math.PI * 2;
+        const speed = 45 + rng() * 55;
+        this.fish.push({
+          x: rng() * window.innerWidth,
+          y: rng() * window.innerHeight,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed,
+          size: 5.5 + rng() * 4.5,
+          phase: rng() * Math.PI * 2,
+          tint: rng(),
+          alpha: 1
+        });
+      }
+    }
+
+    update(dt, w, h) {
+      const sepDistSq = 28 * 28;
+      const aliDistSq = 72 * 72;
+      const cohDistSq = 88 * 88;
+      const maxSpeed = state.reducedMotion ? 55 : 145;
+      const minSpeed = state.reducedMotion ? 20 : 42;
+
+      // Fish business: swimming, panicking, and looking adorable
+      const depthNorm = MathUtil.clamp(state.depth / MAX_DEPTH, 0, 1);
+      const targetActiveCount = Math.round(MathUtil.lerp(this.fish.length, 22, MathUtil.smoothstep(depthNorm)));
+
+      // Fish business: swimming, panicking, and looking adorable
+      const cursorMoving = state.mouse.idleTime < 0.75;
+      const fleeRadius = cursorMoving ? 170 : 0;
+      const fleeRadiusSq = fleeRadius * fleeRadius;
+
+      for (let i = 0; i < this.fish.length; i++) {
+        const f = this.fish[i];
+        const targetAlpha = i < targetActiveCount ? 1 : 0;
+        f.alpha = MathUtil.damp(f.alpha, targetAlpha, 3, dt);
+        if (f.alpha < 0.02) continue;
+
+        let sepX = 0, sepY = 0;
+        let aliX = 0, aliY = 0, aliCount = 0;
+        let cohX = 0, cohY = 0, cohCount = 0;
+
+        for (let j = 0; j < this.fish.length; j++) {
+          if (i === j || this.fish[j].alpha < 0.2) continue;
+          const o = this.fish[j];
+          const dx = f.x - o.x;
+          const dy = f.y - o.y;
+          // Fish business: swimming, panicking, and looking adorable
+          const dSq = dx * dx + dy * dy;
+
+          if (dSq > 0 && dSq < sepDistSq) {
+            // Fish business: swimming, panicking, and looking adorable
+            const inv = 1 / Math.sqrt(dSq);
+            sepX += dx * inv;
+            sepY += dy * inv;
+          }
+          if (dSq < aliDistSq) {
+            aliX += o.vx;
+            aliY += o.vy;
+            aliCount++;
+          }
+          if (dSq < cohDistSq) {
+            cohX += o.x;
+            cohY += o.y;
+            cohCount++;
+          }
+        }
+
+        let ax = sepX * 195;
+        let ay = sepY * 195;
+
+        if (aliCount > 0) {
+          ax += (aliX / aliCount - f.vx) * 1.65;
+          ay += (aliY / aliCount - f.vy) * 1.65;
+        }
+        if (cohCount > 0) {
+          const cx = cohX / cohCount - f.x;
+          const cy = cohY / cohCount - f.y;
+          ax += cx * 1.05;
+          ay += cy * 1.05;
+        }
+
+        // Fish business: swimming, panicking, and looking adorable
+        if (fleeRadius > 0) {
+          const mdx = f.x - state.mouse.x;
+          const mdy = f.y - state.mouse.y;
+          const mdSq = mdx * mdx + mdy * mdy;
+          if (mdSq < fleeRadiusSq && mdSq > 0.01) {
+            const md = Math.sqrt(mdSq);
+            const strength = (1 - md / fleeRadius) * 560;
+            ax += (mdx / md) * strength;
+            ay += (mdy / md) * strength;
+          }
+        }
+
+        // Fish business: swimming, panicking, and looking adorable
+        const margin = 70;
+        if (f.x < margin) ax += (margin - f.x) * 4.5;
+        if (f.x > w - margin) ax -= (f.x - (w - margin)) * 4.5;
+        if (f.y < margin) ay += (margin - f.y) * 4.5;
+        if (f.y > h - margin) ay -= (f.y - (h - margin)) * 4.5;
+
+        f.vx += ax * dt;
+        f.vy += ay * dt;
+
+        // Fish business: swimming, panicking, and looking adorable
+        const speed = Math.hypot(f.vx, f.vy) || 1;
+        const clampedSpeed = MathUtil.clamp(speed, minSpeed, maxSpeed);
+        f.vx = (f.vx / speed) * clampedSpeed;
+        f.vy = (f.vy / speed) * clampedSpeed;
+
+        f.x += f.vx * dt;
+        f.y += f.vy * dt;
+
+        // Fish business: swimming, panicking, and looking adorable
+        if (!state.reducedMotion) {
+          f.phase += (4 + clampedSpeed * 0.11) * dt;
+        }
+      }
+    }
+
+    draw(ctx) {
+      const depth = state.depth;
+      const deepRatio = MathUtil.smoothstep((depth - 1200) / 4500);
+      const glowRatio = MathUtil.smoothstep((depth - 2600) / 3000);
+
+      for (let i = 0; i < this.fish.length; i++) {
+        const f = this.fish[i];
+        if (f.alpha < 0.03) continue;
+
+        const angle = Math.atan2(f.vy, f.vx);
+        const speed = Math.hypot(f.vx, f.vy);
+        const tailWag = Math.sin(f.phase) * (0.25 + (speed / 150) * 0.45) * f.size;
+
+        // One more responsible operation disguised as ocean nonsense
+        let bodyColor;
+        if (deepRatio < 0.5) {
+          if (f.tint < 0.55) bodyColor = '#6cf0f5';
+          else if (f.tint < 0.82) bodyColor = '#ff8b73';
+          else bodyColor = '#ffd470';
+        } else {
+          bodyColor = f.tint > 0.7 ? '#1d3c68' : '#13284a';
+        }
+
+        ctx.save();
+        ctx.globalAlpha = f.alpha * (1 - deepRatio * 0.18);
+        ctx.translate(f.x, f.y);
+        ctx.rotate(angle);
+
+        // Fancy wiggle so nothing moves like an angry spreadsheet
+        if (glowRatio > 0.05) {
+          const glowCol = f.tint > 0.75 ? `rgba(255, 198, 92, ${glowRatio * 0.45})` : `rgba(82, 242, 255, ${glowRatio * 0.5})`;
+          ctx.fillStyle = glowCol;
+          ctx.beginPath();
+          ctx.arc(0, 0, f.size * 1.85, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Fish business: swimming, panicking, and looking adorable
+        const s = f.size;
+        ctx.fillStyle = bodyColor;
+        ctx.beginPath();
+        ctx.moveTo(s * 1.15, 0);
+        ctx.quadraticCurveTo(s * 0.2, -s * 0.55, -s * 0.8, 0);
+        ctx.quadraticCurveTo(s * 0.2, s * 0.55, s * 1.15, 0);
+        ctx.fill();
+
+        // Fish business: swimming, panicking, and looking adorable
+        ctx.beginPath();
+        ctx.moveTo(-s * 0.65, 0);
+        ctx.lineTo(-s * 1.55, -s * 0.48 + tailWag);
+        ctx.lineTo(-s * 1.55, s * 0.48 + tailWag);
+        ctx.closePath();
+        ctx.fill();
+
+        // Fancy wiggle so nothing moves like an angry spreadsheet
+        if (glowRatio > 0.1) {
+          ctx.fillStyle = f.tint > 0.75 ? '#ffd470' : '#7ef9ff';
+          ctx.beginPath();
+          ctx.arc(s * 0.52, -s * 0.1, s * 0.16, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+    }
+  }
+
+  // Fish business: swimming, panicking, and looking adorable
+  // Tiny ocean confetti doing tiny ocean things
+  // Fish business: swimming, panicking, and looking adorable
+  class Particles {
+    constructor(poolSize = 180) {
+      this.bubbles = [];
+      for (let i = 0; i < poolSize; i++) {
+        this.bubbles.push({
+          active: false,
+          x: 0,
+          y: 0,
+          vy: 0,
+          r: 2,
+          life: 0,
+          maxLife: 1,
+          wobbleFreq: 3,
+          phase: 0,
+          isPopRing: false
+        });
+      }
+      this.bursts = [];
+      this.spawnAccum = 0;
+    }
+
+    acquireBubble() {
+      for (let i = 0; i < this.bubbles.length; i++) {
+        if (!this.bubbles[i].active) return this.bubbles[i];
+      }
+      return null;
+    }
+
+    spawnBubble(x, y) {
+      const b = this.acquireBubble();
+      if (!b) return;
+      b.active = true;
+      b.isPopRing = false;
+      b.x = x + (Math.random() - 0.5) * 14;
+      b.y = y + (Math.random() - 0.5) * 14;
+      b.vy = -(35 + Math.random() * 55);
+      b.r = 2 + Math.random() * 4.5;
+      b.life = 0;
+      b.maxLife = 1.0 + Math.random() * 1.4;
+      b.wobbleFreq = 2.5 + Math.random() * 3.5;
+      b.phase = Math.random() * Math.PI * 2;
+    }
+
+    spawnPopRing(x, y, r) {
+      const b = this.acquireBubble();
+      if (!b) return;
+      b.active = true;
+      b.isPopRing = true;
+      b.x = x;
+      b.y = y;
+      b.vy = 0;
+      b.r = r;
+      b.life = 0;
+      b.maxLife = 0.22;
+    }
+
+    spawnBurst(x, y, count, goldMode = false) {
+      const n = state.reducedMotion ? Math.min(count, 12) : count;
+      for (let i = 0; i < n; i++) {
+        const ang = Math.random() * Math.PI * 2;
+        const spd = 45 + Math.random() * 210;
+        this.bursts.push({
+          x,
+          y,
+          vx: Math.cos(ang) * spd,
+          vy: Math.sin(ang) * spd - (goldMode ? 80 : 20),
+          r: 1.8 + Math.random() * 3.5,
+          life: 0,
+          maxLife: 0.7 + Math.random() * 0.9,
+          color: goldMode ? (Math.random() > 0.35 ? '#ffd66b' : '#7ef9ff') : '#7ef9ff'
+        });
+      }
+    }
+
+    update(dt, sound) {
+      // Fish business: swimming, panicking, and looking adorable
+      const speed = state.mouse.speed;
+      if (state.started && speed > 18) {
+        const rate = state.reducedMotion ? 6 : Math.min(45, speed * 0.08);
+        this.spawnAccum += rate * dt;
+        while (this.spawnAccum >= 1) {
+          this.spawnBubble(state.mouse.x, state.mouse.y);
+          this.spawnAccum -= 1;
+        }
+      } else {
+        this.spawnAccum = 0;
+      }
+
+      for (let i = 0; i < this.bubbles.length; i++) {
+        const b = this.bubbles[i];
+        if (!b.active) continue;
+        b.life += dt;
+        if (b.life >= b.maxLife) {
+          b.active = false;
+          if (!b.isPopRing) {
+            this.spawnPopRing(b.x, b.y, b.r);
+            if (Math.random() < 0.45) {
+              sound.playBubble();
+            }
+          }
+          continue;
+        }
+        if (!b.isPopRing) {
+          b.y += b.vy * dt;
+          if (!state.reducedMotion) {
+            b.x += Math.sin(state.time * b.wobbleFreq + b.phase) * 26 * dt;
+          }
+        }
+      }
+
+      for (let i = this.bursts.length - 1; i >= 0; i--) {
+        const p = this.bursts[i];
+        p.life += dt;
+        if (p.life >= p.maxLife) {
+          this.bursts.splice(i, 1);
+          continue;
+        }
+        p.vx *= Math.pow(0.25, dt);
+        p.vy = p.vy * Math.pow(0.35, dt) - 18 * dt;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+      }
+    }
+
+    draw(ctx) {
+      for (let i = 0; i < this.bubbles.length; i++) {
+        const b = this.bubbles[i];
+        if (!b.active) continue;
+        const progress = b.life / b.maxLife;
+        const alpha = 1 - progress;
+
+        if (b.isPopRing) {
+          ctx.strokeStyle = `rgba(170, 248, 255, ${alpha * 0.75})`;
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.arc(b.x, b.y, b.r * (1 + progress * 1.8), 0, Math.PI * 2);
+          ctx.stroke();
+        } else {
+          ctx.strokeStyle = `rgba(170, 248, 255, ${alpha * 0.7})`;
+          ctx.fillStyle = `rgba(140, 242, 255, ${alpha * 0.14})`;
+          ctx.lineWidth = 1.1;
+          ctx.beginPath();
+          ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+
+          // One more responsible operation disguised as ocean nonsense
+          ctx.fillStyle = `rgba(255, 255, 255, ${alpha * 0.75})`;
+          ctx.beginPath();
+          ctx.arc(b.x - b.r * 0.32, b.y - b.r * 0.32, b.r * 0.24, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      for (let i = 0; i < this.bursts.length; i++) {
+        const p = this.bursts[i];
+        const alpha = 1 - p.life / p.maxLife;
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+  }
+
+  // Fish business: swimming, panicking, and looking adorable
+  // One tiny cone of 'please dont eat me'
+  // Fish business: swimming, panicking, and looking adorable
+  class Torch {
+    constructor() {
+      // Spooky underwater anatomy, but make it fashionable
+      // Spooky underwater anatomy, but make it fashionable
+      this.maskCanvas = document.createElement('canvas');
+      this.maskCtx = this.maskCanvas.getContext('2d');
+      this.radius = 230;
+    }
+
+    resize(w, h, dpr) {
+      this.maskCanvas.width = Math.max(1, Math.floor(w * dpr));
+      this.maskCanvas.height = Math.max(1, Math.floor(h * dpr));
+      this.maskCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      this.radius = Math.max(180, Math.min(270, Math.min(w, h) * 0.34));
+    }
+
+    draw(ctx, w, h, depth, creatures, chestScreenPos) {
+      if (depth < TORCH_START_DEPTH - 200) return;
+
+      // Fancy wiggle so nothing moves like an angry spreadsheet
+      const intensity = MathUtil.smoothstep((depth - (TORCH_START_DEPTH - 200)) / 900);
+      const darknessAlpha = intensity * 0.94;
+      if (darknessAlpha <= 0.01) return;
+
+      const mCtx = this.maskCtx;
+      mCtx.save();
+      mCtx.globalCompositeOperation = 'source-over';
+      mCtx.clearRect(0, 0, w, h);
+      mCtx.fillStyle = `rgba(1, 3, 10, ${darknessAlpha})`;
+      mCtx.fillRect(0, 0, w, h);
+
+      // Convincing the ocean that the cursor is running for mayor
+      mCtx.globalCompositeOperation = 'destination-out';
+      const tx = state.mouse.x;
+      const ty = state.mouse.y;
+      const grad = mCtx.createRadialGradient(tx, ty, this.radius * 0.12, tx, ty, this.radius);
+      grad.addColorStop(0, 'rgba(0, 0, 0, 1)');
+      grad.addColorStop(0.55, 'rgba(0, 0, 0, 0.72)');
+      grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      mCtx.fillStyle = grad;
+      mCtx.beginPath();
+      mCtx.arc(tx, ty, this.radius, 0, Math.PI * 2);
+      mCtx.fill();
+
+      // Where gold goes when it fails its dragon interview
+      if (chestScreenPos) {
+        const chestGlowR = state.chestOpened ? 260 : 95;
+        const cg = mCtx.createRadialGradient(chestScreenPos.x, chestScreenPos.y, 10, chestScreenPos.x, chestScreenPos.y, chestGlowR);
+        cg.addColorStop(0, state.chestOpened ? 'rgba(0,0,0,0.95)' : 'rgba(0,0,0,0.45)');
+        cg.addColorStop(1, 'rgba(0,0,0,0)');
+        mCtx.fillStyle = cg;
+        mCtx.beginPath();
+        mCtx.arc(chestScreenPos.x, chestScreenPos.y, chestGlowR, 0, Math.PI * 2);
+        mCtx.fill();
+      }
+
+      // Fish business: swimming, panicking, and looking adorable
+      for (let i = 0; i < creatures.list.length; i++) {
+        const c = creatures.list[i];
+        if (c._screenY === undefined || c._screenY < -80 || c._screenY > h + 80) continue;
+        const pulse = 0.25 + 0.15 * Math.sin(state.time * 2.5 + i);
+        const cg = mCtx.createRadialGradient(c._screenX, c._screenY, 4, c._screenX, c._screenY, 55);
+        cg.addColorStop(0, `rgba(0,0,0,${pulse})`);
+        cg.addColorStop(1, 'rgba(0,0,0,0)');
+        mCtx.fillStyle = cg;
+        mCtx.beginPath();
+        mCtx.arc(c._screenX, c._screenY, 55, 0, Math.PI * 2);
+        mCtx.fill();
+      }
+      mCtx.restore();
+
+      // Spooky underwater anatomy, but make it fashionable
+      ctx.save();
+      ctx.drawImage(this.maskCanvas, 0, 0, w, h);
+
+      // Spooky underwater anatomy, but make it fashionable
+      ctx.globalCompositeOperation = 'screen';
+      const beam = ctx.createRadialGradient(tx, ty, 8, tx, ty, this.radius * 0.9);
+      beam.addColorStop(0, `rgba(170, 245, 255, ${0.14 * intensity})`);
+      beam.addColorStop(0.5, `rgba(60, 195, 225, ${0.06 * intensity})`);
+      beam.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = beam;
+      ctx.beginPath();
+      ctx.arc(tx, ty, this.radius * 0.9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  // Fish business: swimming, panicking, and looking adorable
+  // Fish business: swimming, panicking, and looking adorable
+  // Fish business: swimming, panicking, and looking adorable
+  class Creatures {
+    constructor() {
+      this.list = [
+        {
+          id: 'jellyfish',
+          name: 'Moon Jellyfish',
+          depth: 650,
+          range: '200 Ã¢â‚¬â€œ 1,200 m',
+          xRatio: 0.72,
+          hitRadius: 46,
+          fact: 'Moon jellyfish have no brain, heart, or bonesÃ¢â‚¬â€they sense light and balance through tiny nerve rings.'
+        },
+        {
+          id: 'sea-turtle',
+          name: 'Green Sea Turtle',
+          depth: 1450,
+          range: '500 Ã¢â‚¬â€œ 2,000 m',
+          xRatio: 0.28,
+          hitRadius: 52,
+          fact: 'Sea turtles can hold their breath for hours while resting and navigate oceans using EarthÃ¢â‚¬â„¢s magnetic field.'
+        },
+        {
+          id: 'manta-ray',
+          name: 'Oceanic Manta Ray',
+          depth: 2450,
+          range: '1,600 Ã¢â‚¬â€œ 3,000 m',
+          xRatio: 0.66,
+          hitRadius: 62,
+          fact: 'With wingspans up to 7 metres, manta rays possess the largest brain-to-body ratio of any fish.'
+        },
+        {
+          id: 'squid',
+          name: 'Firefly Squid',
+          depth: 3900,
+          range: '3,100 Ã¢â‚¬â€œ 4,700 m',
+          xRatio: 0.34,
+          hitRadius: 48,
+          fact: 'Firefly squid are lined with photophores that flash blue light to camouflage against faint starlight above.'
+        },
+        {
+          id: 'anglerfish',
+          name: 'Humpback Anglerfish',
+          depth: 5450,
+          range: '4,500 Ã¢â‚¬â€œ 6,400 m',
+          xRatio: 0.74,
+          hitRadius: 50,
+          fact: 'Its glowing fishing-rod lure (esca) is actually powered by symbiotic bioluminescent bacteria.'
+        },
+        {
+          id: 'giant-squid',
+          name: 'Giant Squid',
+          depth: 7050,
+          range: '6,000 Ã¢â‚¬â€œ 8,000 m',
+          xRatio: 0.32,
+          hitRadius: 68,
+          fact: 'Giant squid have eyes the size of dinner platesÃ¢â‚¬â€the largest in the animal kingdomÃ¢â‚¬â€to spot movement in near darkness.'
+        },
+        {
+          id: 'viperfish',
+          name: 'SloaneÃ¢â‚¬â„¢s Viperfish',
+          depth: 8500,
+          range: '7,400 Ã¢â‚¬â€œ 9,400 m',
+          xRatio: 0.68,
+          hitRadius: 52,
+          fact: 'Its needle-like fangs are so long they curve back toward its eyes when its jaws snap shut.'
+        },
+        {
+          id: 'ghost-fish',
+          name: 'Mariana Snailfish',
+          depth: 9800,
+          range: '8,800 Ã¢â‚¬â€œ 10,800 m',
+          xRatio: 0.44,
+          hitRadius: 50,
+          fact: 'Living near the bottom of the Mariana Trench, this translucent "ghost fish" thrives under pressure 1,000 times surface air.'
+        }
+      ];
+    }
+
+    updateScreenPositions(w, h, pxPerMetre, parallax) {
+      const t = state.reducedMotion ? 0 : state.time;
+      for (let i = 0; i < this.list.length; i++) {
+        const c = this.list[i];
+        const swimX = Math.sin(t * 0.55 + i * 1.7) * Math.min(70, w * 0.08);
+        const bobY = Math.cos(t * 0.9 + i * 2.1) * 18;
+        c._screenX = c.xRatio * w + swimX - parallax.x * 36;
+        c._screenY = (c.depth - state.depth) * pxPerMetre + h * 0.5 + bobY - parallax.y * 22;
+      }
+    }
+
+    findAt(px, py) {
+      for (let i = 0; i < this.list.length; i++) {
+        const c = this.list[i];
+        if (c._screenY === undefined) continue;
+        if (Math.hypot(px - c._screenX, py - c._screenY) <= c.hitRadius) {
+          return c;
+        }
+      }
+      return null;
+    }
+
+    draw(ctx, h) {
+      for (let i = 0; i < this.list.length; i++) {
+        const c = this.list[i];
+        if (c._screenY < -140 || c._screenY > h + 140) continue;
+        const found = state.speciesFound.has(c.id);
+        const pulse = 0.65 + 0.35 * Math.sin(state.time * 3 + i);
+
+        ctx.save();
+        ctx.translate(c._screenX, c._screenY);
+
+        // Fish business: swimming, panicking, and looking adorable
+        if (found) {
+          ctx.strokeStyle = `rgba(255, 214, 107, ${0.32 * pulse})`;
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.arc(0, 0, c.hitRadius * 0.88, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+
+        switch (c.id) {
+          case 'jellyfish': this.drawJellyfish(ctx, pulse); break;
+          case 'sea-turtle': this.drawSeaTurtle(ctx); break;
+          case 'manta-ray': this.drawMantaRay(ctx); break;
+          case 'squid': this.drawSquid(ctx, pulse); break;
+          case 'anglerfish': this.drawAnglerfish(ctx, pulse); break;
+          case 'giant-squid': this.drawGiantSquid(ctx, pulse); break;
+          case 'viperfish': this.drawViperfish(ctx, pulse); break;
+          case 'ghost-fish': this.drawGhostFish(ctx, pulse); break;
+        }
+        ctx.restore();
+      }
+    }
+
+    drawJellyfish(ctx, pulse) {
+      const beat = state.reducedMotion ? 0 : Math.sin(state.time * 2.6);
+      const rx = 24 + beat * 3;
+      const ry = 18 - beat * 2.5;
+
+      // One more responsible operation disguised as ocean nonsense
+      ctx.strokeStyle = `rgba(140, 248, 255, ${0.55 * pulse})`;
+      ctx.lineWidth = 1.8;
+      for (let i = -3; i <= 3; i++) {
+        ctx.beginPath();
+        ctx.moveTo(i * 5, 4);
+        const sway = state.reducedMotion ? 0 : Math.sin(state.time * 3 + i) * 7;
+        ctx.quadraticCurveTo(i * 6 + sway, 24, i * 5 - sway * 0.7, 46);
+        ctx.stroke();
+      }
+
+      // Fancy wiggle so nothing moves like an angry spreadsheet
+      const g = ctx.createRadialGradient(0, -4, 3, 0, -2, rx);
+      g.addColorStop(0, 'rgba(255, 165, 215, 0.85)');
+      g.addColorStop(0.7, 'rgba(90, 238, 255, 0.55)');
+      g.addColorStop(1, 'rgba(40, 180, 220, 0.15)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, rx, ry, 0, Math.PI, 0);
+      ctx.quadraticCurveTo(rx * 0.5, 7, 0, 5);
+      ctx.quadraticCurveTo(-rx * 0.5, 7, -rx, 0);
+      ctx.fill();
+    }
+
+    drawSeaTurtle(ctx) {
+      const flap = state.reducedMotion ? 0 : Math.sin(state.time * 2.1) * 8;
+      ctx.rotate(-0.15);
+      // One more responsible operation disguised as ocean nonsense
+      ctx.fillStyle = '#2d8d87';
+      ctx.beginPath();
+      ctx.ellipse(6, -24 + flap * 0.6, 8, 22, -0.55, 0, Math.PI * 2);
+      ctx.ellipse(4, 24 - flap * 0.6, 7, 20, 0.55, 0, Math.PI * 2);
+      ctx.fill();
+      // One more responsible operation disguised as ocean nonsense
+      ctx.beginPath();
+      ctx.ellipse(-26, -12, 5, 11, 0.7, 0, Math.PI * 2);
+      ctx.ellipse(-26, 12, 5, 11, -0.7, 0, Math.PI * 2);
+      ctx.fill();
+      // Ocean dashboard: no paper cuts, only water cuts
+      ctx.fillStyle = '#3da79e';
+      ctx.beginPath();
+      ctx.ellipse(32, 0, 10, 7.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+      // One more responsible operation disguised as ocean nonsense
+      ctx.fillStyle = '#1b5f63';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 26, 19, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#ffd470';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 16, 11, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    drawMantaRay(ctx) {
+      const wing = state.reducedMotion ? 0 : Math.sin(state.time * 1.9) * 14;
+      // Fish business: swimming, panicking, and looking adorable
+      ctx.strokeStyle = '#395a88';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(-24, 0);
+      ctx.quadraticCurveTo(-48, wing * 0.2, -68, -wing * 0.15);
+      ctx.stroke();
+
+      // One more responsible operation disguised as ocean nonsense
+      ctx.fillStyle = '#1c3b68';
+      ctx.beginPath();
+      ctx.moveTo(26, 0);
+      ctx.quadraticCurveTo(6, -20, -10, -54 + wing);
+      ctx.quadraticCurveTo(-18, -20, -26, 0);
+      ctx.quadraticCurveTo(-18, 20, -10, 54 - wing);
+      ctx.quadraticCurveTo(6, 20, 26, 0);
+      ctx.fill();
+
+      // One more responsible operation disguised as ocean nonsense
+      ctx.strokeStyle = 'rgba(130, 238, 255, 0.75)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(25, -7);
+      ctx.lineTo(35, -11);
+      ctx.moveTo(25, 7);
+      ctx.lineTo(35, 11);
+      ctx.stroke();
+    }
+
+    drawSquid(ctx, pulse) {
+      ctx.rotate(-0.3);
+      // One more responsible operation disguised as ocean nonsense
+      ctx.strokeStyle = '#ff7b72';
+      ctx.lineWidth = 2;
+      for (let i = -2; i <= 2; i++) {
+        const w = state.reducedMotion ? 0 : Math.sin(state.time * 4 + i) * 5;
+        ctx.beginPath();
+        ctx.moveTo(-14, i * 3);
+        ctx.quadraticCurveTo(-28, i * 4 + w, -42, i * 5 - w);
+        ctx.stroke();
+      }
+      // One more responsible operation disguised as ocean nonsense
+      ctx.fillStyle = '#d95763';
+      ctx.beginPath();
+      ctx.moveTo(32, 0);
+      ctx.quadraticCurveTo(8, -14, -15, -8);
+      ctx.lineTo(-15, 8);
+      ctx.quadraticCurveTo(8, 14, 32, 0);
+      ctx.fill();
+      // One more responsible operation disguised as ocean nonsense
+      ctx.beginPath();
+      ctx.moveTo(30, 0);
+      ctx.lineTo(15, -16);
+      ctx.lineTo(10, 0);
+      ctx.lineTo(15, 16);
+      ctx.closePath();
+      ctx.fill();
+      // One more responsible operation disguised as ocean nonsense
+      ctx.fillStyle = `rgba(110, 245, 255, ${pulse})`;
+      for (let x = -8; x <= 18; x += 8) {
+        ctx.beginPath();
+        ctx.arc(x, -3, 1.8, 0, Math.PI * 2);
+        ctx.arc(x, 3, 1.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    drawAnglerfish(ctx, pulse) {
+      const lureBob = state.reducedMotion ? 0 : Math.sin(state.time * 3.2) * 5;
+      // Ocean dashboard: no paper cuts, only water cuts
+      ctx.fillStyle = '#18243b';
+      ctx.beginPath();
+      ctx.ellipse(0, 4, 27, 22, 0, 0, Math.PI * 2);
+      ctx.fill();
+      // Fish business: swimming, panicking, and looking adorable
+      ctx.beginPath();
+      ctx.moveTo(22, 4);
+      ctx.lineTo(39, -8);
+      ctx.lineTo(39, 16);
+      ctx.closePath();
+      ctx.fill();
+      // One more responsible operation disguised as ocean nonsense
+      ctx.strokeStyle = '#d6eaff';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      for (let x = -22; x <= -6; x += 5) {
+        ctx.moveTo(x, 12);
+        ctx.lineTo(x + 2, 4);
+      }
+      ctx.stroke();
+      // Fancy wiggle so nothing moves like an angry spreadsheet
+      ctx.strokeStyle = '#5f87b8';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(-14, -12);
+      ctx.quadraticCurveTo(-30, -34, -40, -14 + lureBob);
+      ctx.stroke();
+
+      const lg = ctx.createRadialGradient(-40, -14 + lureBob, 1, -40, -14 + lureBob, 18);
+      lg.addColorStop(0, `rgba(255, 245, 170, ${pulse})`);
+      lg.addColorStop(0.5, `rgba(85, 245, 255, ${0.55 * pulse})`);
+      lg.addColorStop(1, 'rgba(85, 245, 255, 0)');
+      ctx.fillStyle = lg;
+      ctx.beginPath();
+      ctx.arc(-40, -14 + lureBob, 18, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    drawGiantSquid(ctx, pulse) {
+      ctx.rotate(0.2);
+      // One more responsible operation disguised as ocean nonsense
+      ctx.strokeStyle = '#9e2a3b';
+      ctx.lineWidth = 2.6;
+      for (let i = -3; i <= 3; i++) {
+        const len = Math.abs(i) === 1 ? 74 : 46;
+        const w = state.reducedMotion ? 0 : Math.sin(state.time * 2.5 + i) * 9;
+        ctx.beginPath();
+        ctx.moveTo(-18, i * 3);
+        ctx.quadraticCurveTo(-18 - len * 0.5, i * 4 + w, -18 - len, i * 3 - w * 0.8);
+        ctx.stroke();
+      }
+      // One more responsible operation disguised as ocean nonsense
+      ctx.fillStyle = '#7c1f33';
+      ctx.beginPath();
+      ctx.moveTo(52, 0);
+      ctx.quadraticCurveTo(16, -20, -20, -11);
+      ctx.lineTo(-20, 11);
+      ctx.quadraticCurveTo(16, 20, 52, 0);
+      ctx.fill();
+      // One more responsible operation disguised as ocean nonsense
+      ctx.fillStyle = `rgba(130, 246, 255, ${0.85 * pulse})`;
+      ctx.beginPath();
+      ctx.arc(-10, -4, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    drawViperfish(ctx, pulse) {
+      const wave = state.reducedMotion ? 0 : Math.sin(state.time * 3.5) * 4;
+      ctx.strokeStyle = '#2b4770';
+      ctx.lineWidth = 10;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-26, 0);
+      ctx.quadraticCurveTo(4, wave, 36, -wave * 0.6);
+      ctx.stroke();
+
+      // One more responsible operation disguised as ocean nonsense
+      ctx.strokeStyle = 'rgba(135, 240, 255, 0.7)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(-14, -4);
+      ctx.quadraticCurveTo(4, -24, 16, -28);
+      ctx.stroke();
+
+      // One more responsible operation disguised as ocean nonsense
+      ctx.strokeStyle = '#eef8ff';
+      ctx.beginPath();
+      ctx.moveTo(-28, 3);
+      ctx.lineTo(-33, -7);
+      ctx.moveTo(-23, 4);
+      ctx.lineTo(-26, -5);
+      ctx.stroke();
+
+      // One more responsible operation disguised as ocean nonsense
+      ctx.fillStyle = `rgba(102, 245, 255, ${pulse})`;
+      for (let x = -12; x <= 26; x += 7) {
+        ctx.beginPath();
+        ctx.arc(x, 4 + wave * 0.25, 1.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    drawGhostFish(ctx, pulse) {
+      const sway = state.reducedMotion ? 0 : Math.sin(state.time * 2.8) * 6;
+      const g = ctx.createRadialGradient(-6, 0, 4, 0, 0, 38);
+      g.addColorStop(0, `rgba(225, 252, 255, ${0.78 * pulse})`);
+      g.addColorStop(1, 'rgba(110, 235, 255, 0.12)');
+
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.ellipse(-10, 0, 18, 12, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Fish business: swimming, panicking, and looking adorable
+      ctx.strokeStyle = `rgba(180, 248, 255, ${0.65 * pulse})`;
+      ctx.lineWidth = 6;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(4, 0);
+      ctx.quadraticCurveTo(22, sway, 38, -sway);
+      ctx.stroke();
+
+      // One more responsible operation disguised as ocean nonsense
+      ctx.fillStyle = '#091a2e';
+      ctx.beginPath();
+      ctx.arc(-18, -3, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  class Shipwreck {
+    constructor() {
+      this.chestScreen = null;
+      this.chestHitRadius = 46;
+    }
+
+    draw(ctx, w, h, pxPerMetre, parallax, dt) {
+      // One more responsible operation disguised as ocean nonsense
+      const floorY = h * 0.82 + (MAX_DEPTH - state.depth) * pxPerMetre - parallax.y * 20;
+      if (floorY > h + 220) {
+        this.chestScreen = null;
+        return;
+      }
+
+      if (state.chestOpened && state.chestOpenAnim < 1) {
+        state.chestOpenAnim = Math.min(1, state.chestOpenAnim + dt * 2.4);
+      }
+
+      const cx = w * 0.5 - parallax.x * 26;
+
+      // One more responsible operation disguised as ocean nonsense
+      const floorGrad = ctx.createLinearGradient(0, floorY - 30, 0, h + 40);
+      floorGrad.addColorStop(0, '#091526');
+      floorGrad.addColorStop(1, '#02050c');
+      ctx.fillStyle = floorGrad;
+      ctx.beginPath();
+      ctx.moveTo(-40, h + 40);
+      ctx.lineTo(-40, floorY + 8);
+      ctx.quadraticCurveTo(cx * 0.5, floorY - 16, cx, floorY);
+      ctx.quadraticCurveTo(cx * 1.5, floorY + 14, w + 40, floorY - 10);
+      ctx.lineTo(w + 40, h + 40);
+      ctx.closePath();
+      ctx.fill();
+
+      // One more responsible operation disguised as ocean nonsense
+      ctx.save();
+      ctx.translate(cx - 85, floorY - 12);
+      ctx.rotate(-0.14);
+
+      // One more responsible operation disguised as ocean nonsense
+      ctx.strokeStyle = '#1b2c42';
+      ctx.lineWidth = 7;
+      ctx.beginPath();
+      ctx.moveTo(-10, -15);
+      ctx.lineTo(-22, -135);
+      ctx.moveTo(-46, -85);
+      ctx.lineTo(16, -78);
+      ctx.stroke();
+
+      // One more responsible operation disguised as ocean nonsense
+      ctx.fillStyle = '#142236';
+      ctx.beginPath();
+      ctx.moveTo(-110, -40);
+      ctx.quadraticCurveTo(0, -18, 96, -34);
+      ctx.lineTo(74, 24);
+      ctx.quadraticCurveTo(-15, 34, -90, 18);
+      ctx.closePath();
+      ctx.fill();
+
+      // One more responsible operation disguised as ocean nonsense
+      ctx.strokeStyle = '#253d5c';
+      ctx.lineWidth = 2;
+      for (let rx = -70; rx <= 65; rx += 26) {
+        ctx.beginPath();
+        ctx.moveTo(rx, -28);
+        ctx.lineTo(rx - 4, 22);
+        ctx.stroke();
+      }
+      ctx.fillStyle = '#09121e';
+      for (let px = -55; px <= 45; px += 34) {
+        ctx.beginPath();
+        ctx.arc(px, -4, 6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+
+      // Where gold goes when it fails its dragon interview
+      const chestX = cx + 95;
+      const chestY = floorY - 18;
+      this.chestScreen = { x: chestX, y: chestY };
+
+      ctx.save();
+      ctx.translate(chestX, chestY);
+
+      // Where gold goes when it fails its dragon interview
+      const pulse = 0.65 + 0.35 * Math.sin(state.time * 3);
+      const glowRadius = state.chestOpened ? 130 : 65;
+      const cg = ctx.createRadialGradient(0, -10, 4, 0, -10, glowRadius);
+      cg.addColorStop(0, `rgba(255, 214, 102, ${(state.chestOpened ? 0.65 : 0.3) * pulse})`);
+      cg.addColorStop(0.6, `rgba(88, 240, 255, ${state.chestOpened ? 0.25 : 0.1})`);
+      cg.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = cg;
+      ctx.beginPath();
+      ctx.arc(0, -10, glowRadius, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Where gold goes when it fails its dragon interview
+      ctx.fillStyle = '#4c2c1b';
+      ctx.strokeStyle = '#e8b64c';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.rect(-26, -6, 52, 26);
+      ctx.fill();
+      ctx.stroke();
+
+      // Where gold goes when it fails its dragon interview
+      ctx.save();
+      ctx.translate(-26, -6);
+      ctx.rotate(-state.chestOpenAnim * 0.95);
+      ctx.fillStyle = '#633923';
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.quadraticCurveTo(26, -24, 52, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+
+      // Where gold goes when it fails its dragon interview
+      ctx.fillStyle = '#ffd66b';
+      ctx.fillRect(-5, -8, 10, 11);
+      ctx.restore();
+    }
+
+    isHit(x, y) {
+      if (!this.chestScreen) return false;
+      return Math.hypot(x - this.chestScreen.x, y - this.chestScreen.y) <= this.chestHitRadius;
+    }
+  }
+
+  // Fish business: swimming, panicking, and looking adorable
+  // Ocean dashboard: no paper cuts, only water cuts
+  // Fish business: swimming, panicking, and looking adorable
+  class UI {
+    constructor(root, sound, onStart) {
+      this.root = root;
+      this.sound = sound;
+      this.onStart = onStart;
+
+      // Convincing the ocean that the cursor is running for mayor
+      this.spacer = document.createElement('div');
+      Object.assign(this.spacer.style, {
+        height: '600vh',
+        width: '1px',
+        opacity: '0',
+        pointerEvents: 'none'
+      });
+      document.body.appendChild(this.spacer);
+
+      this.buildHud();
+      this.buildIntro();
+      this.buildDiscoveryCard();
+      this.buildFinaleBanner();
+      this.buildFooter();
+      this.updateSpeciesCounter();
+      this.updateMuteButton();
+    }
+
+    buildHud() {
+      const hud = document.createElement('div');
+      Object.assign(hud.style, {
+        position: 'absolute',
+        top: '20px',
+        left: '24px',
+        right: '24px',
+        display: 'flex',
+        justifyContent: 'space-between',
+        alignItems: 'flex-start',
+        gap: '12px',
+        flexWrap: 'wrap'
+      });
+
+      // One more responsible operation disguised as ocean nonsense
+      const depthBox = document.createElement('div');
+      Object.assign(depthBox.style, {
+        background: 'rgba(4, 16, 36, 0.58)',
+        border: '1px solid rgba(110, 238, 255, 0.28)',
+        backdropFilter: 'blur(8px)',
+        padding: '10px 16px',
+        borderRadius: '12px',
+        minWidth: '170px'
+      });
+
+      this.depthEl = document.createElement('div');
+      Object.assign(this.depthEl.style, {
+        fontSize: '22px',
+        fontWeight: '700',
+        letterSpacing: '0.04em',
+        color: '#8cf4ff',
+        fontVariantNumeric: 'tabular-nums'
+      });
+      this.depthEl.textContent = '0 m';
+
+      this.zoneEl = document.createElement('div');
+      Object.assign(this.zoneEl.style, {
+        fontSize: '12px',
+        color: '#a8d5e5',
+        marginTop: '2px',
+        letterSpacing: '0.06em',
+        textTransform: 'uppercase'
+      });
+      this.zoneEl.textContent = 'Sunlit Surface';
+
+      depthBox.appendChild(this.depthEl);
+      depthBox.appendChild(this.zoneEl);
+
+      // Fish business: swimming, panicking, and looking adorable
+      const rightGroup = document.createElement('div');
+      Object.assign(rightGroup.style, {
+        display: 'flex',
+        alignItems: 'center',
+        gap: '10px',
+        pointerEvents: 'auto'
+      });
+
+      this.speciesEl = document.createElement('div');
+      Object.assign(this.speciesEl.style, {
+        background: 'rgba(4, 16, 36, 0.58)',
+        border: '1px solid rgba(110, 238, 255, 0.28)',
+        backdropFilter: 'blur(8px)',
+        padding: '10px 14px',
+        borderRadius: '12px',
+        fontSize: '13px',
+        fontWeight: '600',
+        color: '#e8fbff'
+      });
+
+      this.muteBtn = document.createElement('button');
+      this.muteBtn.type = 'button';
+      Object.assign(this.muteBtn.style, {
+        background: 'rgba(4, 16, 36, 0.7)',
+        border: '1px solid rgba(110, 238, 255, 0.35)',
+        color: '#8cf4ff',
+        padding: '10px 14px',
+        borderRadius: '12px',
+        fontSize: '13px',
+        fontWeight: '600',
+        cursor: 'pointer',
+        fontFamily: 'inherit'
+      });
+      this.muteBtn.addEventListener('click', () => {
+        this.sound.setMuted(!state.muted);
+        this.updateMuteButton();
+      });
+
+      rightGroup.appendChild(this.speciesEl);
+      rightGroup.appendChild(this.muteBtn);
+      hud.appendChild(depthBox);
+      hud.appendChild(rightGroup);
+      this.root.appendChild(hud);
+    }
+
+    buildIntro() {
+      this.introEl = document.createElement('div');
+      Object.assign(this.introEl.style, {
+        position: 'absolute',
+        inset: '0',
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        justifyContent: 'center',
+        textAlign: 'center',
+        padding: '24px',
+        background: 'radial-gradient(circle at 50% 42%, rgba(12, 82, 118, 0.65), rgba(2, 10, 24, 0.88))',
+        pointerEvents: 'auto'
+      });
+
+      const title = document.createElement('h1');
+      Object.assign(title.style, {
+        fontSize: 'clamp(36px, 7vw, 68px)',
+        fontWeight: '800',
+        letterSpacing: '0.14em',
+        color: '#d8fbff',
+        textShadow: '0 0 28px rgba(84, 240, 255, 0.45)',
+        marginBottom: '12px'
+      });
+      title.textContent = 'ABYSS DIVE';
+
+      const sub = document.createElement('p');
+      Object.assign(sub.style, {
+        maxWidth: '460px',
+        fontSize: '15px',
+        lineHeight: '1.6',
+        color: '#b9e7f2',
+        marginBottom: '28px'
+      });
+      sub.textContent = 'Scroll down to descend 11,000 metres into the trench. Move your cursor to guide fish, light the dark abyss, and discover 8 hidden sea creatures.';
+
+      const startBtn = document.createElement('button');
+      startBtn.type = 'button';
+      Object.assign(startBtn.style, {
+        padding: '14px 34px',
+        fontSize: '15px',
+        fontWeight: '700',
+        letterSpacing: '0.1em',
+        textTransform: 'uppercase',
+        color: '#031526',
+        background: 'linear-gradient(135deg, #7ef9ff, #38c9db)',
+        border: 'none',
+        borderRadius: '999px',
+        cursor: 'pointer',
+        boxShadow: '0 0 26px rgba(92, 242, 255, 0.45)',
+        fontFamily: 'inherit'
+      });
+      startBtn.textContent = 'Start Dive';
+      startBtn.addEventListener('click', () => {
+        this.introEl.style.display = 'none';
+        this.onStart();
+      });
+
+      this.introEl.appendChild(title);
+      this.introEl.appendChild(sub);
+      this.introEl.appendChild(startBtn);
+      this.root.appendChild(this.introEl);
+    }
+
+    buildDiscoveryCard() {
+      this.cardEl = document.createElement('div');
+      Object.assign(this.cardEl.style, {
+        position: 'absolute',
+        left: '50%',
+        bottom: '54px',
+        transform: 'translateX(-50%)',
+        width: 'min(420px, calc(100vw - 32px))',
+        background: 'rgba(4, 15, 34, 0.9)',
+        border: '1px solid rgba(110, 242, 255, 0.42)',
+        borderRadius: '16px',
+        padding: '18px 20px',
+        boxShadow: '0 14px 40px rgba(0, 0, 0, 0.6)',
+        display: 'none',
+        pointerEvents: 'auto'
+      });
+
+      const header = document.createElement('div');
+      Object.assign(header.style, {
+        display: 'flex',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        marginBottom: '6px'
+      });
+
+      this.cardTitle = document.createElement('div');
+      Object.assign(this.cardTitle.style, {
+        fontSize: '18px',
+        fontWeight: '700',
+        color: '#8ef5ff'
+      });
+
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.textContent = 'Ã¢Å“â€¢';
+      Object.assign(closeBtn.style, {
+        background: 'transparent',
+        border: 'none',
+        color: '#9fd0df',
+        fontSize: '16px',
+        cursor: 'pointer',
+        padding: '4px 6px'
+      });
+      closeBtn.addEventListener('click', () => this.hideDiscoveryCard());
+
+      this.cardRange = document.createElement('div');
+      Object.assign(this.cardRange.style, {
+        fontSize: '12px',
+        fontWeight: '600',
+        color: '#ffd470',
+        letterSpacing: '0.06em',
+        textTransform: 'uppercase',
+        marginBottom: '8px'
+      });
+
+      this.cardFact = document.createElement('p');
+      Object.assign(this.cardFact.style, {
+        fontSize: '14px',
+        lineHeight: '1.5',
+        color: '#d9f2fa'
+      });
+
+      header.appendChild(this.cardTitle);
+      header.appendChild(closeBtn);
+      this.cardEl.appendChild(header);
+      this.cardEl.appendChild(this.cardRange);
+      this.cardEl.appendChild(this.cardFact);
+      this.root.appendChild(this.cardEl);
+    }
+
+    buildFinaleBanner() {
+      this.finaleEl = document.createElement('div');
+      Object.assign(this.finaleEl.style, {
+        position: 'absolute',
+        left: '50%',
+        top: '50%',
+        transform: 'translate(-50%, -50%)',
+        width: 'min(420px, calc(100vw - 32px))',
+        textAlign: 'center',
+        background: 'rgba(4, 14, 30, 0.92)',
+        border: '1px solid rgba(255, 212, 112, 0.55)',
+        borderRadius: '18px',
+        padding: '26px 24px',
+        boxShadow: '0 0 44px rgba(255, 212, 112, 0.25)',
+        display: 'none',
+        pointerEvents: 'auto'
+      });
+
+      const title = document.createElement('h2');
+      Object.assign(title.style, {
+        fontSize: '24px',
+        fontWeight: '800',
+        color: '#ffd66b',
+        marginBottom: '8px'
+      });
+      title.textContent = 'You reached the bottom';
+
+      this.finaleSub = document.createElement('p');
+      Object.assign(this.finaleSub.style, {
+        fontSize: '14px',
+        lineHeight: '1.55',
+        color: '#d4f3fc',
+        marginBottom: '18px'
+      });
+
+      const restartBtn = document.createElement('button');
+      restartBtn.type = 'button';
+      restartBtn.textContent = 'Restart Dive';
+      Object.assign(restartBtn.style, {
+        padding: '11px 24px',
+        fontSize: '14px',
+        fontWeight: '700',
+        color: '#031526',
+        background: 'linear-gradient(135deg, #ffd66b, #ff9966)',
+        border: 'none',
+        borderRadius: '999px',
+        cursor: 'pointer',
+        fontFamily: 'inherit'
+      });
+      restartBtn.addEventListener('click', () => {
+        this.finaleEl.style.display = 'none';
+        window.scrollTo({
+          top: 0,
+          behavior: state.reducedMotion ? 'auto' : 'smooth'
+        });
+      });
+
+      this.finaleEl.appendChild(title);
+      this.finaleEl.appendChild(this.finaleSub);
+      this.finaleEl.appendChild(restartBtn);
+      this.root.appendChild(this.finaleEl);
+    }
+
+    buildFooter() {
+      const footer = document.createElement('div');
+      Object.assign(footer.style, {
+        position: 'absolute',
+        bottom: '14px',
+        left: '50%',
+        transform: 'translateX(-50%)',
+        fontSize: '12px',
+        color: 'rgba(185, 232, 245, 0.72)',
+        letterSpacing: '0.05em',
+        whiteSpace: 'nowrap'
+      });
+      footer.textContent = 'Made by Sanvi Chaudhary';
+      this.root.appendChild(footer);
+    }
+
+    showDiscoveryCard(creature) {
+      state.activeCardId = creature.id;
+      this.cardTitle.textContent = creature.name;
+      this.cardRange.textContent = `Depth: ${creature.range}`;
+      this.cardFact.textContent = creature.fact;
+      this.cardEl.style.display = 'block';
+    }
+
+    hideDiscoveryCard() {
+      state.activeCardId = null;
+      this.cardEl.style.display = 'none';
+    }
+
+    showFinale() {
+      this.finaleSub.textContent = `You unlocked the sunken treasure chest at 11,000 m with ${state.speciesFound.size}/8 species discovered.`;
+      this.finaleEl.style.display = 'block';
+    }
+
+    updateSpeciesCounter() {
+      this.speciesEl.textContent = `Species found ${state.speciesFound.size}/8`;
+    }
+
+    updateMuteButton() {
+      this.muteBtn.textContent = state.muted ? 'Sound: Off' : 'Sound: On';
+    }
+
+    updateDepth(depth) {
+      const m = Math.round(depth);
+      this.depthEl.textContent = `${m.toLocaleString()} m`;
+
+      let zone = 'Sunlit Surface';
+      if (m >= 6000) zone = 'Hadal Trench';
+      else if (m >= 4000) zone = 'Abyssal Zone';
+      else if (m >= 1800) zone = 'Midnight Zone';
+      else if (m >= 300) zone = 'Twilight Zone';
+      this.zoneEl.textContent = zone;
+    }
+  }
+
+  // Fish business: swimming, panicking, and looking adorable
+  // Spooky underwater anatomy, but make it fashionable
+  // Fish business: swimming, panicking, and looking adorable
+  class Engine {
+    constructor() {
+      this.canvas = document.getElementById('scene');
+      this.ctx = this.canvas.getContext('2d');
+      this.uiRoot = document.getElementById('ui');
+
+      this.sound = new SoundManager();
+      this.layers = new Layers();
+      this.boids = new Boids(70);
+      this.particles = new Particles(180);
+      this.torch = new Torch();
+      this.creatures = new Creatures();
+      this.shipwreck = new Shipwreck();
+      this.ui = new UI(this.uiRoot, this.sound, () => {
+        state.started = true;
+        this.sound.startLoops();
+      });
+
+      this.lastTime = performance.now();
+      this.bindEvents();
+      this.resize();
+      this.onScroll();
+      requestAnimationFrame((t) => this.loop(t));
+    }
+
+    resize() {
+      state.width = window.innerWidth;
+      state.height = window.innerHeight;
+      state.dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+      this.canvas.width = Math.max(1, Math.floor(state.width * state.dpr));
+      this.canvas.height = Math.max(1, Math.floor(state.height * state.dpr));
+      this.ctx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
+      this.torch.resize(state.width, state.height, state.dpr);
+    }
+
+    onScroll() {
+      const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+      state.scrollTarget = MathUtil.clamp(window.scrollY / maxScroll, 0, 1);
+      if (state.depth < 10500 && this.ui.finaleEl.style.display === 'block') {
+        this.ui.finaleEl.style.display = 'none';
+      }
+    }
+
+    setPointer(x, y) {
+      state.mouse.targetX = x;
+      state.mouse.targetY = y;
+      state.mouse.active = true;
+      state.mouse.idleTime = 0;
+    }
+
+    handleSceneTap(x, y) {
+      if (!state.started) return;
+
+      const hitCreature = this.creatures.findAt(x, y);
+      if (hitCreature) {
+        const isNew = !state.speciesFound.has(hitCreature.id);
+        if (isNew) {
+          state.speciesFound.add(hitCreature.id);
+          safeStorageSet(STORAGE_SPECIES_KEY, JSON.stringify([...state.speciesFound]));
+          this.ui.updateSpeciesCounter();
+          this.particles.spawnBurst(hitCreature._screenX, hitCreature._screenY, 26, false);
+          this.sound.playDiscover();
+        }
+        this.ui.showDiscoveryCard(hitCreature);
+        return;
+      }
+
+      if (this.shipwreck.isHit(x, y)) {
+        if (!state.chestOpened) {
+          state.chestOpened = true;
+          this.sound.playChestOpen();
+        }
+        this.particles.spawnBurst(this.shipwreck.chestScreen.x, this.shipwreck.chestScreen.y - 10, 75, true);
+        this.ui.showFinale();
+      }
+    }
+
+    bindEvents() {
+      window.addEventListener('resize', () => this.resize());
+      window.addEventListener('scroll', () => this.onScroll(), { passive: true });
+
+      window.addEventListener('mousemove', (e) => {
+        this.setPointer(e.clientX, e.clientY);
+        const hovering = Boolean(this.creatures.findAt(e.clientX, e.clientY) || this.shipwreck.isHit(e.clientX, e.clientY));
+        this.canvas.style.cursor = hovering && state.started ? 'pointer' : 'default';
+      }, { passive: true });
+
+      window.addEventListener('click', (e) => {
+        // Spooky underwater anatomy, but make it fashionable
+        if (e.target !== this.canvas && e.target !== document.body && e.target !== document.documentElement) {
+          return;
+        }
+        this.handleSceneTap(e.clientX, e.clientY);
+      });
+
+      // Fish business: swimming, panicking, and looking adorable
+      window.addEventListener('touchstart', (e) => {
+        if (e.touches.length > 0) {
+          this.setPointer(e.touches[0].clientX, e.touches[0].clientY);
+        }
+      }, { passive: true });
+
+      window.addEventListener('touchmove', (e) => {
+        if (e.touches.length > 0) {
+          this.setPointer(e.touches[0].clientX, e.touches[0].clientY);
+        }
+      }, { passive: true });
+    }
+
+    update(dt) {
+      state.time += dt;
+
+      // Convincing the ocean that the cursor is running for mayor
+      if (state.reducedMotion) {
+        state.scrollCurrent = state.scrollTarget;
+      } else {
+        state.scrollCurrent = MathUtil.damp(state.scrollCurrent, state.scrollTarget, 7.5, dt);
+      }
+      state.depth = state.scrollCurrent * MAX_DEPTH;
+
+      // Fish business: swimming, panicking, and looking adorable
+      state.mouse.prevX = state.mouse.x;
+      state.mouse.prevY = state.mouse.y;
+      state.mouse.x = MathUtil.damp(state.mouse.x, state.mouse.targetX, 16, dt);
+      state.mouse.y = MathUtil.damp(state.mouse.y, state.mouse.targetY, 16, dt);
+
+      const moveDist = Math.hypot(state.mouse.x - state.mouse.prevX, state.mouse.y - state.mouse.prevY);
+      state.mouse.speed = moveDist / Math.max(0.001, dt);
+      if (moveDist > 1.2) {
+        state.mouse.idleTime = 0;
+      } else {
+        state.mouse.idleTime += dt;
+      }
+
+      this.layers.update(dt);
+      this.creatures.updateScreenPositions(state.width, state.height, this.layers.pxPerMetre, this.layers.parallax);
+      this.boids.update(dt, state.width, state.height);
+      this.particles.update(dt, this.sound);
+      this.sound.update(state.depth);
+      this.ui.updateDepth(state.depth);
+    }
+
+    render(dt) {
+      const ctx = this.ctx;
+      const w = state.width;
+      const h = state.height;
+
+      this.layers.drawBackground(ctx, w, h, state.depth);
+      this.layers.drawLightRays(ctx, w, h, state.depth);
+
+      // Spooky underwater anatomy, but make it fashionable
+      this.layers.drawFarRocks(ctx, w, h);
+      this.layers.drawMidRocks(ctx, w, h);
+      this.layers.drawSeaweed(ctx, w, h);
+      this.layers.drawMarineSnow(ctx, w, h, dt);
+
+      // Fish business: swimming, panicking, and looking adorable
+      this.creatures.draw(ctx, h);
+      this.boids.draw(ctx);
+      this.shipwreck.draw(ctx, w, h, this.layers.pxPerMetre, this.layers.parallax, dt);
+
+      this.layers.drawNearRocks(ctx, w, h);
+      this.particles.draw(ctx);
+
+      // Fancy wiggle so nothing moves like an angry spreadsheet
+      this.torch.draw(ctx, w, h, state.depth, this.creatures, this.shipwreck.chestScreen);
+
+      // Rocks are just ocean furniture with commitment issues
+      this.layers.drawForeground(ctx, w, h);
+    }
+
+    loop(now) {
+      const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTime) / 1000));
+      this.lastTime = now;
+
+      this.update(dt);
+      this.render(dt);
+      requestAnimationFrame((t) => this.loop(t));
+    }
+  }
+
+  new Engine();
+})();
+</script>
+</body>
+</html>
